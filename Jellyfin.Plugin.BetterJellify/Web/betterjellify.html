@@ -1,0 +1,122 @@
+<div data-role="page" class="page type-interior pluginConfigurationPage" id="betterJellifyPage">
+  <div data-role="content">
+    <div class="content-primary">
+      <h2>Better Jellify</h2>
+      <h3>New from your favourite artists</h3>
+      <form id="nmForm">
+        <div class="selectContainer">
+          <select is="emby-select" id="nmBy" label="Show what was">
+            <option value="released">Released</option>
+            <option value="added">Added to the library</option>
+          </select>
+        </div>
+        <div class="inputContainer">
+          <input is="emby-input" id="nmDays" type="number" min="1" max="36500" value="90" label="In the last (days)" />
+        </div>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Show</span></button>
+      </form>
+      <div id="nmResult"></div>
+      <h3>Which playlists is it on?</h3>
+      <form id="plForm">
+        <div class="selectContainer">
+          <select is="emby-select" id="plType" label="Find playlists for">
+            <option value="Songs">Song</option>
+            <option value="Artists">Artist</option>
+          </select>
+        </div>
+        <div class="inputContainer">
+          <input is="emby-input" id="plTerm" type="text" label="Name" />
+        </div>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Search</span></button>
+      </form>
+      <div id="plHits"></div>
+      <div id="plResult"></div>
+    </div>
+  </div>
+  <script type="text/javascript">
+  (function () {
+    var page = document.querySelector('#betterJellifyPage');
+    var hits = page.querySelector('#plHits');
+    var result = page.querySelector('#plResult');
+
+    function el(parent, tag, text) {
+      var node = document.createElement(tag);
+      node.textContent = text;
+      parent.appendChild(node);
+      return node;
+    }
+
+    function fail() {
+      result.textContent = 'Lookup failed. See the server log.';
+    }
+
+    function show(type, item) {
+      result.textContent = 'Looking up...';
+      ApiClient.getJSON(ApiClient.getUrl('BetterJellify/' + type + '/' + item.Id + '/Playlists', { userId: ApiClient.getCurrentUserId() })).then(function (data) {
+        result.textContent = '';
+        el(result, 'h3', data.Name + ': on ' + data.Playlists.length + ' playlist(s)');
+        data.Playlists.forEach(function (p) {
+          el(result, 'h4', p.Name + (type === 'Artists' ? ' (' + p.MatchCount + ')' : ''));
+          if (type === 'Artists') {
+            var list = el(result, 'ul', '');
+            p.Tracks.forEach(function (t) { el(list, 'li', t.Name + (t.Album ? ' - ' + t.Album : '')); });
+          }
+        });
+      }, fail);
+    }
+
+    page.querySelector('#nmForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var out = page.querySelector('#nmResult');
+      var by = page.querySelector('#nmBy').value;
+      out.textContent = 'Looking up...';
+      var url = ApiClient.getUrl('BetterJellify/NewMusic', {
+        userId: ApiClient.getCurrentUserId(), by: by, days: page.querySelector('#nmDays').value
+      });
+      ApiClient.getJSON(url).then(function (data) {
+        out.textContent = '';
+        if (!data.FavouriteArtistCount) {
+          out.textContent = 'Favourite an artist, album or song first.';
+          return;
+        }
+        el(out, 'p', data.TotalReleases + ' release(s) from ' + data.FavouriteArtistCount + ' favourite artist(s), showing ' + data.Releases.length);
+        var list = el(out, 'ul', '');
+        data.Releases.forEach(function (r) {
+          var date = (by === 'added' ? r.Added : r.ReleaseDate) || '';
+          el(list, 'li', date.slice(0, 10) + '  ' + r.FavouriteArtists.join(', ') + ' - ' + r.Name + ' (' + r.Tracks.length + ' track(s))');
+        });
+      }, function () { out.textContent = 'Lookup failed. See the server log.'; });
+    });
+
+    page.querySelector('#plForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var type = page.querySelector('#plType').value;
+      var term = page.querySelector('#plTerm').value.trim();
+      if (!term) { return; }
+      var userId = ApiClient.getCurrentUserId();
+      var query = { searchTerm: term, userId: userId, limit: 20 };
+      var path = 'Artists';
+      if (type === 'Songs') {
+        path = 'Items';
+        query.includeItemTypes = 'Audio';
+        query.recursive = true;
+      }
+      hits.textContent = 'Searching...';
+      result.textContent = '';
+      ApiClient.getJSON(ApiClient.getUrl(path, query)).then(function (data) {
+        hits.textContent = data.Items.length ? '' : 'Nothing found.';
+        data.Items.forEach(function (item) {
+          var label = item.Name;
+          if (type === 'Songs') {
+            label += ' - ' + (item.Artists || []).join(', ') + (item.Album ? ' (' + item.Album + ')' : '');
+          }
+          var button = el(hits, 'button', label);
+          button.type = 'button';
+          button.className = 'emby-button raised block';
+          button.addEventListener('click', function () { show(type, item); });
+        });
+      }, fail);
+    });
+  })();
+  </script>
+</div>
