@@ -7,6 +7,7 @@ So far:
 - **Which playlists is this song on?**
 - **Which playlists is this artist on**, and with which tracks?
 - **What's new from the artists I favourite?**
+- **Where does each letter start in my library?** An A to Z bar can jump straight to a letter with one request.
 
 It uses only the data already in your Jellyfin server. It makes no calls to outside services, and it only reads your library.
 
@@ -103,6 +104,33 @@ A **favourite artist** is any of:
 
 "Various Artists" is ignored.
 
+### `GET /BetterJellify/LetterIndex`
+
+Where each letter starts in a sorted list of tracks, albums or album artists, and how many items it has. A client jumps to a letter with one request, `/Items?...&startIndex={StartIndex}`, instead of paging through everything before it. Jellyfin's own `nameStartsWith` and `nameLessThan` can't do this for tracks: they compare `SortName`, which for a track starts with its disc and track numbers, while the list is sorted by `CleanName`.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `includeItemTypes` | `Audio` | `Audio`, `MusicAlbum`, or `MusicArtist` (the `/Artists/AlbumArtists` list) |
+| `sortBy` | `SortName` | `Name` or `SortName`, ascending. Jellify sorts tracks by `Name` |
+| `parentId` | none | A music library. Without it, every library the user can see |
+| `isFavorite` | none | Only favourites, or only the rest |
+
+`StartIndex` is a position in the list that `/Items` (or `/Artists/AlbumArtists`) returns for the same user, library, type, sort and favourite filter. A letter is the first character of the sort key, so `À bientôt` sorted by `Name` counts as `A`. `#` covers everything before A and after Z: its `StartIndex` is the first of those items.
+
+```json
+{
+  "TotalRecordCount": 50650,
+  "SortBy": "Name",
+  "Letters": [
+    { "Letter": "#", "StartIndex": 0, "Count": 22200 },
+    { "Letter": "A", "StartIndex": 22200, "Count": 665 },
+    { "Letter": "S", "StartIndex": 39570, "Count": 5115 }
+  ]
+}
+```
+
+It asks Jellyfin's own query for the item ids in order, then binary-searches the sort keys, so it reads about 27 x log2(n) keys, not one per item. Each answer is kept until the library, the user or (for `isFavorite`) their favourites change. With 50,650 tracks the first request takes about 160 ms and later ones a few milliseconds.
+
 ### Finding IDs
 
 Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&recursive=true&userId=...` for songs, and `GET /Artists?searchTerm=...&userId=...` for artists.
@@ -115,7 +143,7 @@ Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&rec
 ## Install
 
 1. Build the zip with `./package.sh` (see below).
-2. Create `<jellyfin config>/plugins/Better Jellify_0.1.0.0/` and unzip it there.
+2. Create `<jellyfin config>/plugins/Better Jellify_0.2.0.0/` and unzip it there.
 3. Make sure the Jellyfin user can read and write that folder.
 4. Restart Jellyfin.
 
@@ -128,15 +156,17 @@ You need Docker. `./build.sh` puts the plugin in `dist/`, and `./package.sh` als
 - A song is matched by its library item, so another copy of the same recording (on a compilation, say) counts as a different song.
 - Release dates are used as Jellyfin holds them. A file tagged with only a year counts as 1 January.
 - The artist lookup relies on Jellyfin loading playlist contents along with playlists, so retest after upgrading Jellyfin.
+- The letter index relies on the database ordering keys by character code, as SQLite does. It checks that the letters it samples are in order and reads every key when they aren't, so a different database stays correct, only slower.
 
 ## Testing
 
-Both scripts run against a live server with an API key, and only read from it.
+All three scripts run against a live server with an API key, and only read from it.
 
     JF_URL=http://your-server:8096 JF_KEY=... python3 tests/live_test.py
     JF_URL=http://your-server:8096 JF_KEY=... python3 tests/bench.py timings.json
+    JF_URL=http://your-server:8096 JF_KEY=... python3 tests/letter_index_test.py
 
-`live_test.py` checks the plugin's answers against Jellyfin's own endpoints. `bench.py` times the playlist lookups.
+`live_test.py` checks the plugin's answers against Jellyfin's own endpoints. `bench.py` times the playlist lookups. `letter_index_test.py` pages through every list for every user and library and checks each letter's start and count.
 
 ## Licence
 
