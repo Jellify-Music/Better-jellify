@@ -2,6 +2,8 @@
 
 A Jellyfin plugin that adds features the server doesn't offer on its own, to help [Jellify](https://github.com/Jellify-Music) perform better. Any client can use them.
 
+The aim is to iterate faster. A plugin can ship and change much sooner than the Jellyfin server, so new features land here first, get tried in Jellify and other clients, and the ones that prove useful are then proposed upstream to Jellyfin.
+
 So far:
 
 - **Which playlists is this song on?**
