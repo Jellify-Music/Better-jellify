@@ -10,8 +10,9 @@ So far:
 - **Which playlists is this artist on**, and with which tracks?
 - **What's new from the artists I favourite?**
 - **Where does each letter start in my library?** An A to Z bar can jump straight to a letter with one request.
+- **What are this artist's most popular songs that I have?**
 
-It uses only the data already in your Jellyfin server. It makes no calls to outside services, and it only reads your library.
+It only reads your library. Everything except popular tracks uses just the data already in your Jellyfin server. Popular tracks asks [ListenBrainz](https://listenbrainz.org), sending it your token and the artist's MusicBrainz ID, or, when your tags lack one, the artist's name and up to three of their song titles.
 
 Built for **Jellyfin 12.4**.
 
@@ -47,8 +48,8 @@ Whether the plugin is installed, and what this version can do. Any signed-in use
 
 ```json
 {
-  "Version": "0.2.0.0",
-  "Features": ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex"]
+  "Version": "0.3.0.0",
+  "Features": ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex", "PopularTracks"]
 }
 ```
 
@@ -148,6 +149,37 @@ For tracks and albums it builds Jellyfin's own query for the list and asks the d
 
 Each answer is kept until a music item, the user or (for `isFavorite`) their favourites change. Playback doesn't clear it. Two requests that miss the cache at the same time share one build. With 50,650 tracks the first request takes about 80 to 100 ms and later ones a few milliseconds.
 
+### `GET /BetterJellify/Artists/{artistId}/PopularTracks`
+
+The artist's most listened to songs on ListenBrainz that are in your library, most popular first. No playlist or collection is made: play the IDs as a queue.
+
+It needs a ListenBrainz user token. Copy yours from [listenbrainz.org/settings](https://listenbrainz.org/settings/) and save it under **Dashboard > Better Jellify**.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `limit` | `20` | Maximum tracks to return (1 to 100) |
+
+```json
+{
+  "ArtistId": "3f2504e04f8941d39a0c0305e82c3301",
+  "Name": "Example Artist",
+  "ArtistMbid": "8f6bd1e4fbe14f50aa9b94c450ec0f11",
+  "MatchedBy": "tag",
+  "Tracks": [
+    { "Rank": 1, "Id": "0f8fad5bd9cb469fa16570867728950e", "Name": "Example Song", "Album": "Example Album", "Artists": ["Example Artist"], "ListenCount": 12345 }
+  ]
+}
+```
+
+- **The artist** is identified by the MusicBrainz ID in your tags (`MatchedBy` is `tag`). Without one, ListenBrainz looks the artist up by name and a few of their song titles that you have (`name`). If no artist can be identified, the list is empty and `MatchedBy` and `ArtistMbid` are left out, as Jellyfin omits empty fields.
+- **Songs** are matched by MusicBrainz recording ID, then by title. Title matching ignores case, accents, punctuation, guest credits and remaster notes. Live versions and remixes are treated as different songs.
+- **Copies:** each song appears once, preferring the artist's own release over a compilation.
+- `Rank` is the place on ListenBrainz's list, so songs you don't have leave gaps.
+
+Requests identify themselves as `BetterJellify/<version>` with this repository as the contact, and are sent no faster than one a second, as ListenBrainz asks.
+
+Answers are cached for a week in Jellyfin's cache folder, so the first request for an artist takes a few seconds. A `503` means the token is missing or rejected, or ListenBrainz can't be reached; the message says which.
+
 ### Finding IDs
 
 Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&recursive=true&userId=...` for songs, and `GET /Artists?searchTerm=...&userId=...` for artists.
@@ -160,7 +192,7 @@ Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&rec
 ## Install
 
 1. Build the zip with `./package.sh` (see below).
-2. Create `<jellyfin config>/plugins/Better Jellify_0.2.0.0/` and unzip it there.
+2. Create `<jellyfin config>/plugins/Better Jellify_0.3.0.0/` and unzip it there.
 3. Make sure the Jellyfin user can read and write that folder.
 4. Restart Jellyfin.
 
