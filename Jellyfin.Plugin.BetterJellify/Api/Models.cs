@@ -21,3 +21,12 @@ public record NewRelease(
 
 /// <summary>New music response.</summary>
 public record NewMusicResult(int Days, string By, int FavouriteArtistCount, int TotalReleases, IReadOnlyList<NewRelease> Releases);
+
+/// <summary>One letter of a letter index: where its items start in the sorted list, and how many there are.</summary>
+public record LetterEntry(string Letter, int StartIndex, int Count);
+
+/// <summary>Letter index response.</summary>
+public record LetterIndexResult(int TotalRecordCount, string SortBy, IReadOnlyList<LetterEntry> Letters);
+
+/// <summary>Plugin version and features.</summary>
+public record PluginInfoResult(string Version, IReadOnlyList<string> Features);
