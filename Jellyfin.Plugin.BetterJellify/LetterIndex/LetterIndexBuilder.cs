@@ -1,168 +1,222 @@
+using System.Linq.Expressions;
+using System.Reflection;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations;
-using Microsoft.EntityFrameworkCore;
-
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.BetterJellify.Api;
+using Microsoft.EntityFrameworkCore;
 
 namespace Jellyfin.Plugin.BetterJellify.LetterIndex;
 
-/// <summary>
-/// Finds where each letter starts in a list that is already in the server's order.
-/// </summary>
+/// <summary>Works out where each letter starts in a list sorted by a stored key.</summary>
 /// <remarks>
-/// The database sorts by a stored key (CleanName for Name, SortName for SortName), so the letters
-/// of the keys come in alphabetical order along the list. That lets a binary search find each
-/// letter's start while reading only the keys of the items it probes: about 27 x log2(n) of them,
-/// fetched in at most log2(n) small batches, instead of one key per item.
+/// The list is sorted by CleanName for Name and by SortName for SortName (OrderMapper in
+/// Jellyfin.Server.Implementations). An item's position is the number of items whose key sorts
+/// before it, so where a letter starts is the number of keys below that letter. The database
+/// counts those itself, for every letter in one pass, with the same comparison its ORDER BY uses.
 /// </remarks>
 internal static class LetterIndexBuilder
 {
-    // Ranks: 0 is '#' before 'a' (digits, punctuation, empty), 1 to 26 are A to Z, 27 is '#' after 'z'.
-    private const int TailRank = 27;
+    // The first keys of each letter's range: "a" to "z", then "{", the character after "z".
+    private static readonly string[] Bounds = [.. Enumerable.Range(0, 27).Select(i => ((char)('a' + i)).ToString())];
 
-    // Extra evenly spaced probes that confirm the letters really are in order before trusting the search.
-    private const int Samples = 256;
+    /// <summary>Counts letters over the filtered items of one list, in a single query.</summary>
+    public static IReadOnlyList<LetterEntry> FromQuery(
+        JellyfinDbContext db,
+        IQueryable<BaseItemEntity> items,
+        ItemSortBy sortBy,
+        out int total)
+    {
+        var rows = sortBy == ItemSortBy.Name
+            ? items.Select(e => new KeyRow { Id = e.Id, Key = e.CleanName })
+            : items.Select(e => new KeyRow { Id = e.Id, Key = e.SortName });
 
-    private const int FullScanBatch = 1000;
+        // Distinct, as GET /Items applies to music items (BaseItemRepository.ApplyGroupingFilter).
+        var counts = rows.Distinct().GroupBy(_ => 1).Select(CountsSelector()).FirstOrDefault() ?? new LetterCounts();
+        total = counts.Total;
 
-    /// <summary>The letter rank of a sort key, from its first character.</summary>
-    internal static int Rank(string? key)
+        var below = Enumerable.Range(0, Bounds.Length).Select(counts.Below).ToArray();
+        return Letters(counts.Total, counts.Nulls, NullsFirst(db), below);
+    }
+
+    /// <summary>Counts letters by reading the key of every item, for lists that come as ids in order.</summary>
+    public static IReadOnlyList<LetterEntry> FromOrderedIds(JellyfinDbContext db, IReadOnlyList<Guid> orderedIds, ItemSortBy sortBy)
+    {
+        var keys = new Dictionary<Guid, string?>(orderedIds.Count);
+        foreach (var chunk in orderedIds.Chunk(5000))
+        {
+            var items = db.BaseItems.AsNoTracking().Where(e => chunk.Contains(e.Id));
+            var rows = sortBy == ItemSortBy.Name
+                ? items.Select(e => new KeyRow { Id = e.Id, Key = e.CleanName })
+                : items.Select(e => new KeyRow { Id = e.Id, Key = e.SortName });
+            foreach (var row in rows)
+            {
+                keys[row.Id] = row.Key;
+            }
+        }
+
+        var first = new Dictionary<string, int>();
+        var count = new Dictionary<string, int>();
+        for (var i = 0; i < orderedIds.Count; i++)
+        {
+            var letter = LetterOf(keys.GetValueOrDefault(orderedIds[i]));
+            first.TryAdd(letter, i);
+            count[letter] = count.GetValueOrDefault(letter) + 1;
+        }
+
+        return [.. first.OrderBy(kv => kv.Key == "#" ? "" : kv.Key, StringComparer.Ordinal)
+            .Select(kv => new LetterEntry(kv.Key, kv.Value, count[kv.Key]))];
+    }
+
+    /// <summary>The letter of a key: A to Z from its first character, otherwise #.</summary>
+    internal static string LetterOf(string? key)
     {
         if (string.IsNullOrEmpty(key))
         {
-            return 0;
+            return "#";
         }
 
         var c = char.ToLowerInvariant(key[0]);
-        return c < 'a' ? 0 : c <= 'z' ? c - 'a' + 1 : TailRank;
+        return c is >= 'a' and <= 'z' ? char.ToUpperInvariant(c).ToString() : "#";
     }
 
-    /// <summary>Builds the index of <paramref name="orderedIds"/>, which must be in the server's order for <paramref name="sortBy"/>.</summary>
-    /// <returns>The letters, and whether every key had to be read because the keys were not in letter order.</returns>
-    public static (IReadOnlyList<LetterEntry> Letters, bool FullScan) Build(
-        IReadOnlyList<Guid> orderedIds,
-        ItemSortBy sortBy,
-        IDbContextFactory<JellyfinDbContext> dbProvider)
+    /// <summary>Turns counts of keys below each bound into letter ranges.</summary>
+    /// <param name="total">Items in the list.</param>
+    /// <param name="nulls">Items without a key, which no comparison counts.</param>
+    /// <param name="nullsFirst">Whether the database sorts items without a key first (SQLite) or last (PostgreSQL).</param>
+    /// <param name="below">For each of "a" to "z" and "{", how many keys sort below it.</param>
+    internal static IReadOnlyList<LetterEntry> Letters(int total, int nulls, bool nullsFirst, int[] below)
     {
-        var n = orderedIds.Count;
-        if (n == 0)
-        {
-            return ([], false);
-        }
-
-        using var db = dbProvider.CreateDbContext();
-        var ranks = new Dictionary<int, int>();
-
-        void Fetch(IEnumerable<int> positions)
-        {
-            var wanted = positions.Where(p => !ranks.ContainsKey(p)).Distinct().ToList();
-            if (wanted.Count == 0)
-            {
-                return;
-            }
-
-            var keys = Keys(db, wanted.Select(p => orderedIds[p]).Distinct().ToList(), sortBy);
-            foreach (var p in wanted)
-            {
-                ranks[p] = Rank(keys.GetValueOrDefault(orderedIds[p]));
-            }
-        }
-
-        // starts[t] becomes the first position whose rank is at least t, for t = 1 to 27.
-        var lo = new int[TailRank + 1];
-        var hi = new int[TailRank + 1];
-        Array.Fill(hi, n);
-        while (true)
-        {
-            var pending = Enumerable.Range(1, TailRank).Where(t => lo[t] < hi[t]).ToList();
-            if (pending.Count == 0)
-            {
-                break;
-            }
-
-            Fetch(pending.Select(t => (lo[t] + hi[t]) / 2));
-            foreach (var t in pending)
-            {
-                var mid = (lo[t] + hi[t]) / 2;
-                if (ranks[mid] >= t)
-                {
-                    hi[t] = mid;
-                }
-                else
-                {
-                    lo[t] = mid + 1;
-                }
-            }
-        }
-
-        Fetch(Enumerable.Range(0, Samples).Select(i => (int)((long)i * (n - 1) / Math.Max(Samples - 1, 1))));
-        var probed = ranks.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
-        if (probed.Zip(probed.Skip(1)).Any(pair => pair.First > pair.Second))
-        {
-            // A database that orders differently, or keys in mixed case: count every key instead.
-            return (FullScan(db, orderedIds, sortBy), true);
-        }
-
-        var starts = lo;
+        var offset = nullsFirst ? nulls : 0;
+        var start = below.Select(b => b + offset).ToArray();
         var letters = new List<LetterEntry>();
-        var head = starts[1];
-        var tail = n - starts[TailRank];
+
+        // '#' covers keys before "a" and from "{" on (digits, punctuation, other scripts) and items without a key.
+        var head = start[0];
+        var tail = total - start[26];
         if (head + tail > 0)
         {
-            letters.Add(new LetterEntry("#", head > 0 ? 0 : starts[TailRank], head + tail));
+            letters.Add(new LetterEntry("#", head > 0 ? 0 : start[26], head + tail));
         }
 
-        for (var t = 1; t <= 26; t++)
+        for (var i = 0; i < 26; i++)
         {
-            var next = t == 26 ? starts[TailRank] : starts[t + 1];
-            if (next > starts[t])
+            if (start[i + 1] > start[i])
             {
-                letters.Add(new LetterEntry(((char)('A' + t - 1)).ToString(), starts[t], next - starts[t]));
-            }
-        }
-
-        return (letters, false);
-    }
-
-    private static IReadOnlyList<LetterEntry> FullScan(JellyfinDbContext db, IReadOnlyList<Guid> orderedIds, ItemSortBy sortBy)
-    {
-        var first = new int[TailRank + 1];
-        var count = new int[TailRank + 1];
-        Array.Fill(first, -1);
-        for (var offset = 0; offset < orderedIds.Count; offset += FullScanBatch)
-        {
-            var batch = orderedIds.Skip(offset).Take(FullScanBatch).ToList();
-            var keys = Keys(db, batch, sortBy);
-            for (var i = 0; i < batch.Count; i++)
-            {
-                var rank = Rank(keys.GetValueOrDefault(batch[i]));
-                rank = rank == TailRank ? 0 : rank;
-                count[rank]++;
-                if (first[rank] < 0)
-                {
-                    first[rank] = offset + i;
-                }
-            }
-        }
-
-        var letters = new List<LetterEntry>();
-        for (var r = 0; r <= 26; r++)
-        {
-            if (count[r] > 0)
-            {
-                letters.Add(new LetterEntry(r == 0 ? "#" : ((char)('A' + r - 1)).ToString(), first[r], count[r]));
+                letters.Add(new LetterEntry(((char)('A' + i)).ToString(), start[i], start[i + 1] - start[i]));
             }
         }
 
         return letters;
     }
 
-    // The column the database sorts by for each order: see OrderMapper in Jellyfin.Server.Implementations.
-    private static Dictionary<Guid, string?> Keys(JellyfinDbContext db, List<Guid> ids, ItemSortBy sortBy)
+    private static bool NullsFirst(JellyfinDbContext db) =>
+        db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) != true;
+
+    // g => new LetterCounts { Total = g.Count(), Nulls = g.Count(r => r.Key == null), B0 = g.Count(r => string.Compare(r.Key, "a") < 0), ... }
+    private static Expression<Func<IGrouping<int, KeyRow>, LetterCounts>> CountsSelector()
     {
-        var items = db.BaseItems.AsNoTracking().Where(e => ids.Contains(e.Id));
-        return sortBy == ItemSortBy.Name
-            ? items.Select(e => new { e.Id, Key = e.CleanName }).ToDictionary(e => e.Id, e => e.Key)
-            : items.Select(e => new { e.Id, Key = e.SortName }).ToDictionary(e => e.Id, e => e.Key);
+        var group = Expression.Parameter(typeof(IGrouping<int, KeyRow>), "g");
+        var count = typeof(Enumerable).GetMethods()
+            .Single(m => m.Name == nameof(Enumerable.Count) && m.GetParameters().Length == 2)
+            .MakeGenericMethod(typeof(KeyRow));
+        var compare = typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])!;
+
+        Expression CountWhere(Func<Expression, Expression> predicate)
+        {
+            var row = Expression.Parameter(typeof(KeyRow), "r");
+            var key = Expression.Property(row, nameof(KeyRow.Key));
+            return Expression.Call(count, group, Expression.Lambda<Func<KeyRow, bool>>(predicate(key), row));
+        }
+
+        var bindings = new List<MemberBinding>
+        {
+            Expression.Bind(typeof(LetterCounts).GetProperty(nameof(LetterCounts.Total))!, Expression.Call(
+                typeof(Enumerable).GetMethods().Single(m => m.Name == nameof(Enumerable.Count) && m.GetParameters().Length == 1).MakeGenericMethod(typeof(KeyRow)),
+                group)),
+            Expression.Bind(typeof(LetterCounts).GetProperty(nameof(LetterCounts.Nulls))!, CountWhere(key => Expression.Equal(key, Expression.Constant(null, typeof(string))))),
+        };
+        for (var i = 0; i < Bounds.Length; i++)
+        {
+            var bound = Bounds[i];
+            bindings.Add(Expression.Bind(
+                typeof(LetterCounts).GetProperty("B" + i, BindingFlags.Public | BindingFlags.Instance)!,
+                CountWhere(key => Expression.LessThan(
+                    Expression.Call(compare, key, Expression.Constant(bound)),
+                    Expression.Constant(0)))));
+        }
+
+        return Expression.Lambda<Func<IGrouping<int, KeyRow>, LetterCounts>>(
+            Expression.MemberInit(Expression.New(typeof(LetterCounts)), bindings), group);
+    }
+
+    private sealed class KeyRow
+    {
+        public Guid Id { get; init; }
+
+        public string? Key { get; init; }
+    }
+
+    private sealed class LetterCounts
+    {
+        public int Total { get; set; }
+
+        public int Nulls { get; set; }
+
+        public int B0 { get; set; }
+
+        public int B1 { get; set; }
+
+        public int B2 { get; set; }
+
+        public int B3 { get; set; }
+
+        public int B4 { get; set; }
+
+        public int B5 { get; set; }
+
+        public int B6 { get; set; }
+
+        public int B7 { get; set; }
+
+        public int B8 { get; set; }
+
+        public int B9 { get; set; }
+
+        public int B10 { get; set; }
+
+        public int B11 { get; set; }
+
+        public int B12 { get; set; }
+
+        public int B13 { get; set; }
+
+        public int B14 { get; set; }
+
+        public int B15 { get; set; }
+
+        public int B16 { get; set; }
+
+        public int B17 { get; set; }
+
+        public int B18 { get; set; }
+
+        public int B19 { get; set; }
+
+        public int B20 { get; set; }
+
+        public int B21 { get; set; }
+
+        public int B22 { get; set; }
+
+        public int B23 { get; set; }
+
+        public int B24 { get; set; }
+
+        public int B25 { get; set; }
+
+        public int B26 { get; set; }
+
+        public int Below(int i) => (int)typeof(LetterCounts).GetProperty("B" + i)!.GetValue(this)!;
     }
 }

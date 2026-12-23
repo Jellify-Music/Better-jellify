@@ -67,6 +67,11 @@ public class LetterIndexController : BetterJellifyControllerBase
             {
                 return NotFound("Library not found");
             }
+
+            if (parent is not Folder)
+            {
+                return BadRequest("parentId must be a library or folder");
+            }
         }
 
         return _letterIndex.Get(user, parent, includeItemTypes, sortBy, isFavorite);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check /BetterJellify/LetterIndex against the lists Jellyfin's own endpoints return. Read-only.
+"""Check /BetterJellify/Info, and /BetterJellify/LetterIndex against the lists Jellyfin's own endpoints return. Read-only.
 
 For every user, list (tracks by Name, albums and album artists by SortName) and scope (each music
 library, and no library), it pages through the full list, works out where each letter starts and
@@ -68,15 +68,25 @@ def expected(items, sort_by):
     return {letter: (first[letter], count[letter]) for letter in first}
 
 
-CASES = [("Audio", "Name", "/Items"), ("MusicAlbum", "SortName", "/Items"), ("MusicArtist", "SortName", "/Artists/AlbumArtists")]
+CASES = [
+    ("Audio", "Name", "/Items", None),
+    ("Audio", "Name", "/Items", True),
+    ("Audio", "Name", "/Items", False),
+    ("Audio", "SortName", "/Items", None),
+    ("MusicAlbum", "SortName", "/Items", None),
+    ("MusicAlbum", "Name", "/Items", None),
+    ("MusicArtist", "SortName", "/Artists/AlbumArtists", None),
+]
 some_uid = None
 for user in get("/Users"):
     uid, name = user["Id"], user["Name"]
     some_uid = some_uid or uid
     libraries = [v["Id"] for v in get("/UserViews", userId=uid)["Items"] if v.get("CollectionType") == "music"]
-    for kind, sort_by, path in CASES:
+    for kind, sort_by, path, favourite in CASES:
         for parent in [None, *libraries]:
             scope = {"parentId": parent} if parent else {}
+            if favourite is not None:
+                scope["isFavorite"] = str(favourite).lower()
             q = dict(userId=uid, sortBy=sort_by, sortOrder="Ascending", **scope)
             if path == "/Items":
                 q.update(includeItemTypes=kind, recursive="true")
@@ -87,7 +97,7 @@ for user in get("/Users"):
             t = time.perf_counter()
             again = get("/BetterJellify/LetterIndex", userId=uid, includeItemTypes=kind, sortBy=sort_by, **scope)
             cached_ms = (time.perf_counter() - t) * 1000
-            label = f"{name} {kind} by {sort_by}{' in library' if parent else ''}"
+            label = f"{name} {kind} by {sort_by}{' in library' if parent else ''}{'' if favourite is None else f', isFavorite={favourite}'}"
             got = {e["Letter"]: (e["StartIndex"], e["Count"]) for e in r["Letters"]}
             want = expected(items, sort_by)
             check(r["TotalRecordCount"] == len(items), f"{label}: total {r['TotalRecordCount']} want {len(items)}")
@@ -97,6 +107,10 @@ for user in get("/Users"):
             check(again == r, f"{label}: second answer differs")
             print(f"{label}: {len(items)} items, {len(got)} letters, {first_ms:.0f} ms, then {cached_ms:.0f} ms")
 
+info = get("/BetterJellify/Info")
+version = json.load(open(os.path.join(os.path.dirname(__file__), "..", "meta.json")))["version"]
+check(info["Version"] == version, f"Info version {info['Version']} want {version}")
+check("LetterIndex" in info["Features"], f"Info features {info['Features']} lack LetterIndex")
 check(status("/BetterJellify/LetterIndex", userId=some_uid, includeItemTypes="Movie") == 400, "includeItemTypes=Movie -> 400")
 check(status("/BetterJellify/LetterIndex", userId=some_uid, sortBy="Album") == 400, "sortBy=Album -> 400")
 check(status("/BetterJellify/LetterIndex", userId=some_uid, parentId=uuid.uuid4().hex) == 404, "unknown parentId -> 404")

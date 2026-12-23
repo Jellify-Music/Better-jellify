@@ -27,3 +27,6 @@ public record LetterEntry(string Letter, int StartIndex, int Count);
 
 /// <summary>Letter index response.</summary>
 public record LetterIndexResult(int TotalRecordCount, string SortBy, IReadOnlyList<LetterEntry> Letters);
+
+/// <summary>Plugin version and features.</summary>
+public record PluginInfoResult(string Version, IReadOnlyList<string> Features);

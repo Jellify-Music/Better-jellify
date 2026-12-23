@@ -1,22 +1,24 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using Jellyfin.Data;
 using Jellyfin.Data.Enums;
+using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.BetterJellify.Api;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
-using Jellyfin.Plugin.BetterJellify.Api;
-
 namespace Jellyfin.Plugin.BetterJellify.LetterIndex;
 
-/// <summary>Builds letter indexes and keeps them until the library, the user or their favourites change.</summary>
+/// <summary>Builds letter indexes and keeps them until the music library, the user or their favourites change.</summary>
+/// <remarks>Created on the first letter index request, so it adds nothing to server startup.</remarks>
 public sealed class LetterIndexService : IDisposable
 {
     private const int MaxCachedIndexes = 1024;
@@ -24,21 +26,26 @@ public sealed class LetterIndexService : IDisposable
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly IUserDataManager _userDataManager;
+    private readonly IItemQueryHelpers _queryHelpers;
     private readonly IDbContextFactory<JellyfinDbContext> _dbProvider;
     private readonly ILogger<LetterIndexService> _logger;
-    private readonly ConcurrentDictionary<CacheKey, LetterIndexResult> _cache = new();
-    private long _generation;
+
+    // Each entry is built once, by whichever request gets there first; others wait for it.
+    private readonly Dictionary<CacheKey, Lazy<LetterIndexResult>> _cache = [];
+    private readonly Lock _lock = new();
 
     public LetterIndexService(
         ILibraryManager libraryManager,
         IUserManager userManager,
         IUserDataManager userDataManager,
+        IItemQueryHelpers queryHelpers,
         IDbContextFactory<JellyfinDbContext> dbProvider,
         ILogger<LetterIndexService> logger)
     {
         _libraryManager = libraryManager;
         _userManager = userManager;
         _userDataManager = userDataManager;
+        _queryHelpers = queryHelpers;
         _dbProvider = dbProvider;
         _logger = logger;
 
@@ -53,41 +60,43 @@ public sealed class LetterIndexService : IDisposable
     public LetterIndexResult Get(User user, BaseItem? parent, BaseItemKind kind, ItemSortBy sortBy, bool? isFavorite)
     {
         var key = new CacheKey(user.Id, parent?.Id ?? Guid.Empty, kind, sortBy, isFavorite);
-        if (_cache.TryGetValue(key, out var cached))
+        Lazy<LetterIndexResult> entry;
+        lock (_lock)
         {
-            return cached;
+            if (!_cache.TryGetValue(key, out entry!))
+            {
+                if (_cache.Count >= MaxCachedIndexes)
+                {
+                    _cache.Clear();
+                }
+
+                entry = new Lazy<LetterIndexResult>(() => Build(user, parent, kind, sortBy, isFavorite), LazyThreadSafetyMode.ExecutionAndPublication);
+                _cache[key] = entry;
+            }
         }
 
-        var generation = Interlocked.Read(ref _generation);
-        var clock = Stopwatch.StartNew();
-        var ids = OrderedIds(user, parent, kind, sortBy, isFavorite);
-        var (letters, fullScan) = LetterIndexBuilder.Build(ids, sortBy, _dbProvider);
-        var result = new LetterIndexResult(ids.Count, sortBy.ToString(), letters);
-        _logger.LogDebug(
-            "Letter index of {Count} {Kind} by {SortBy} built in {Elapsed} ms{FullScan}",
-            ids.Count,
-            kind,
-            sortBy,
-            clock.ElapsedMilliseconds,
-            fullScan ? " (keys out of letter order, read them all)" : string.Empty);
-
-        // Keep it only if nothing changed while it was built.
-        if (Interlocked.Read(ref _generation) == generation)
+        try
         {
-            if (_cache.Count >= MaxCachedIndexes)
+            return entry.Value;
+        }
+        catch
+        {
+            // Don't keep a failure: the next request builds again.
+            lock (_lock)
             {
-                _cache.Clear();
+                if (_cache.TryGetValue(key, out var current) && current == entry)
+                {
+                    _cache.Remove(key);
+                }
             }
 
-            _cache[key] = result;
+            throw;
         }
-
-        return result;
     }
 
-    // The same query as GET /Items with recursive=true, or /Artists/AlbumArtists, asking only for ids.
-    private IReadOnlyList<Guid> OrderedIds(User user, BaseItem? parent, BaseItemKind kind, ItemSortBy sortBy, bool? isFavorite)
+    private LetterIndexResult Build(User user, BaseItem? parent, BaseItemKind kind, ItemSortBy sortBy, bool? isFavorite)
     {
+        var clock = Stopwatch.StartNew();
         var query = new InternalItemsQuery(user)
         {
             Recursive = true,
@@ -102,47 +111,80 @@ public sealed class LetterIndexService : IDisposable
             query.BlockUnratedItems = blockedUnrated;
         }
 
+        using var db = _dbProvider.CreateDbContext();
+        IReadOnlyList<LetterEntry> letters;
+        int total;
         if (kind == BaseItemKind.MusicArtist)
         {
+            // Album artists come from their own query, which a plugin can only run whole. The list is
+            // small next to tracks, so read its ids in order (without loading the artists) and their keys.
             if (parent is not null)
             {
                 query.AncestorIds = [parent.Id];
             }
 
-            return _libraryManager.GetAlbumArtists(query).Items.Select(i => i.Item.Id).ToList();
+            query.SkipDeserialization = true;
+            var ids = _libraryManager.GetAlbumArtists(query).Items.Select(i => i.Item.Id).ToList();
+            letters = LetterIndexBuilder.FromOrderedIds(db, ids, sortBy);
+            total = ids.Count;
+        }
+        else
+        {
+            query.IncludeItemTypes = [kind];
+            query.ParentId = parent?.Id ?? Guid.Empty;
+
+            // Scope the query to the library, or to the user's libraries, and apply the user's access
+            // rules, exactly as GET /Items does. GetItemsResult does that to the query it is given; with
+            // Limit = 0 and no total it reads no rows.
+            query.Limit = 0;
+            query.EnableTotalRecordCount = false;
+            _libraryManager.GetItemsResult(query);
+            query.Limit = null;
+
+            _queryHelpers.PrepareFilterQuery(query);
+            var items = _queryHelpers.TranslateQuery(_queryHelpers.PrepareItemQuery(db, query), db, query);
+            letters = LetterIndexBuilder.FromQuery(db, items, sortBy, out total);
         }
 
-        query.IncludeItemTypes = [kind];
-        query.ParentId = parent?.Id ?? Guid.Empty;
-
-        // GetItemIds does not scope the query to the library on its own. GetCount scopes it exactly as
-        // GET /Items does (the library's top parents, or the user's libraries without a parent, and the
-        // user's access rules), and leaves that scope on the query for GetItemIds to use.
-        _libraryManager.GetCount(query);
-        return _libraryManager.GetItemIds(query);
+        _logger.LogDebug(
+            "Letter index of {Count} {Kind} by {SortBy} built in {Elapsed} ms",
+            total,
+            kind,
+            sortBy,
+            clock.ElapsedMilliseconds);
+        return new LetterIndexResult(total, sortBy.ToString(), letters);
     }
 
-    private void OnLibraryChanged(object? sender, ItemChangeEventArgs e) => InvalidateAll();
+    // A scan updates every item it touches, so only music items, and libraries themselves, count.
+    private void OnLibraryChanged(object? sender, ItemChangeEventArgs e)
+    {
+        if (e.Item is Audio or MusicAlbum or MusicArtist or ICollectionFolder or UserView)
+        {
+            Invalidate(_ => true);
+        }
+    }
 
-    private void OnUserUpdated(object? sender, Jellyfin.Data.Events.GenericEventArgs<User> e) =>
+    private void OnUserUpdated(object? sender, GenericEventArgs<User> e) =>
         Invalidate(key => key.UserId.Equals(e.Argument.Id));
 
-    // Playback progress also saves user data, so only indexes filtered by favourites are dropped.
-    private void OnUserDataSaved(object? sender, UserDataSaveEventArgs e) =>
-        Invalidate(key => key.IsFavorite.HasValue && key.UserId.Equals(e.UserId));
-
-    private void InvalidateAll()
+    // Playback saves user data all the time, but only these reasons can change a favourite.
+    private void OnUserDataSaved(object? sender, UserDataSaveEventArgs e)
     {
-        Interlocked.Increment(ref _generation);
-        _cache.Clear();
+        if (e.SaveReason is UserDataSaveReason.UpdateUserRating or UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import)
+        {
+            Invalidate(key => key.IsFavorite.HasValue && key.UserId.Equals(e.UserId));
+        }
     }
 
+    // A build already running for a removed entry still answers its own request, but isn't kept.
     private void Invalidate(Func<CacheKey, bool> match)
     {
-        Interlocked.Increment(ref _generation);
-        foreach (var key in _cache.Keys.Where(match).ToList())
+        lock (_lock)
         {
-            _cache.TryRemove(key, out _);
+            foreach (var key in _cache.Keys.Where(match).ToList())
+            {
+                _cache.Remove(key);
+            }
         }
     }
 

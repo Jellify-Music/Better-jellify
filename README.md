@@ -39,6 +39,19 @@ Results include only what the user is allowed to see.
 | 403 | A non-administrator asked for another user |
 | 404 | Unknown song, artist or user, or one the user can't see |
 
+### `GET /BetterJellify/Info`
+
+Whether the plugin is installed, and what this version can do. Any signed-in user can call it, unlike Jellyfin's own plugin list, which is for administrators. A server without the plugin answers 404.
+
+```json
+{
+  "Version": "0.2.0.0",
+  "Features": ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex"]
+}
+```
+
+Each feature is named after its endpoint. Check for the one you need, since older versions lack newer ones.
+
 ### `GET /BetterJellify/Songs/{songId}/Playlists`
 
 The playlists that contain a track, sorted by name.
@@ -129,7 +142,9 @@ Where each letter starts in a sorted list of tracks, albums or album artists, an
 }
 ```
 
-It asks Jellyfin's own query for the item ids in order, then binary-searches the sort keys, so it reads about 27 x log2(n) keys, not one per item. Each answer is kept until the library, the user or (for `isFavorite`) their favourites change. With 50,650 tracks the first request takes about 160 ms and later ones a few milliseconds.
+For tracks and albums it builds Jellyfin's own query for the list and asks the database, in one pass, how many sort keys fall below "a", "b" and so on up to "z". An item's position is the number of keys that sort before it, so those counts are where the letters start. The database compares the keys exactly as its `ORDER BY` does, so it sorts nothing and returns no items. The album artists list is much shorter, so the plugin reads its ids in order and their keys.
+
+Each answer is kept until a music item, the user or (for `isFavorite`) their favourites change. Playback doesn't clear it. Two requests that miss the cache at the same time share one build. With 50,650 tracks the first request takes about 80 to 100 ms and later ones a few milliseconds.
 
 ### Finding IDs
 
@@ -156,7 +171,7 @@ You need Docker. `./build.sh` puts the plugin in `dist/`, and `./package.sh` als
 - A song is matched by its library item, so another copy of the same recording (on a compilation, say) counts as a different song.
 - Release dates are used as Jellyfin holds them. A file tagged with only a year counts as 1 January.
 - The artist lookup relies on Jellyfin loading playlist contents along with playlists, so retest after upgrading Jellyfin.
-- The letter index relies on the database ordering keys by character code, as SQLite does. It checks that the letters it samples are in order and reads every key when they aren't, so a different database stays correct, only slower.
+- In the letter index, items without a sort key count as `#` and are placed first, as SQLite sorts them (last with PostgreSQL). Keys that start with an uppercase letter, which Jellyfin doesn't store for music, would also count as `#`.
 
 ## Testing
 
