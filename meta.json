@@ -5,7 +5,7 @@
   "overview": "Helps Jellify perform better",
   "owner": "Jellify-Music",
   "category": "General",
-  "version": "0.2.0.0",
+  "version": "0.3.0.0",
   "targetAbi": "12.4.0.0",
   "status": "Active",
   "autoUpdate": false,

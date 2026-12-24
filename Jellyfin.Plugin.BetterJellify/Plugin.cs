@@ -6,12 +6,15 @@ using MediaBrowser.Model.Serialization;
 namespace Jellyfin.Plugin.BetterJellify;
 
 /// <summary>Plugin entry point.</summary>
-public class Plugin : BasePlugin<BasePluginConfiguration>, IHasWebPages
+public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer)
     {
+        Instance = this;
     }
+
+    public static Plugin? Instance { get; private set; }
 
     public override string Name => "Better Jellify";
 

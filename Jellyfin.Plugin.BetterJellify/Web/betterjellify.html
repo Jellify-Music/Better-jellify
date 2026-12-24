@@ -2,6 +2,14 @@
   <div data-role="content">
     <div class="content-primary">
       <h2>Better Jellify</h2>
+      <h3>Settings</h3>
+      <form id="cfgForm">
+        <div class="inputContainer">
+          <input is="emby-input" id="cfgToken" type="password" autocomplete="off" label="ListenBrainz user token" />
+          <div class="fieldDescription">Needed for popular tracks. Copy it from <a is="emby-linkbutton" class="button-link" href="https://listenbrainz.org/settings/" target="_blank" rel="noopener noreferrer">listenbrainz.org/settings</a>.</div>
+        </div>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+      </form>
       <h3>New from your favourite artists</h3>
       <form id="nmForm">
         <div class="selectContainer">
@@ -64,6 +72,23 @@
         });
       }, fail);
     }
+
+    var pluginId = '7a0f3c52-9d1e-4b7a-a3f6-2c5e8b14d9a0';
+    var token = page.querySelector('#cfgToken');
+
+    page.addEventListener('pageshow', function () {
+      ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+        token.value = config.ListenBrainzToken || '';
+      });
+    });
+
+    page.querySelector('#cfgForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+        config.ListenBrainzToken = token.value.trim();
+        ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
+      });
+    });
 
     page.querySelector('#nmForm').addEventListener('submit', function (e) {
       e.preventDefault();

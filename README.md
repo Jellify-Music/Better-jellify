@@ -10,15 +10,16 @@ So far:
 - **Which playlists is this artist on**, and with which tracks?
 - **What's new from the artists I favourite?**
 - **Where does each letter start in my library?** An A to Z bar can jump straight to a letter with one request.
+- **What are this artist's most popular songs that I have?**
 
-It uses only the data already in your Jellyfin server. It makes no calls to outside services, and it only reads your library.
+It only reads your library. Everything except popular tracks uses just the data already in your Jellyfin server. Popular tracks asks [ListenBrainz](https://listenbrainz.org), sending it your token and the artist's MusicBrainz ID, or, when your tags lack one, the artist's name and up to three of their song titles.
 
 Built for **Jellyfin 12.4**.
 
 ## Where you'll see it
 
 - **The HTTP API** below, for apps, scripts and bots.
-- **Dashboard > Better Jellify**, a basic search page for administrators.
+- **Dashboard > Better Jellify**, for administrators: the ListenBrainz token setting, plus a basic page to try new music and playlist lookups. It has no popular tracks view.
 
 A server plugin can't add screens to an app. Jellify or any other client shows these features only once it calls the API.
 
@@ -40,6 +41,7 @@ Results include only what the user is allowed to see.
 | 401 | Missing or invalid token |
 | 403 | A non-administrator asked for another user |
 | 404 | Unknown song, artist or user, or one the user can't see |
+| 503 | Popular tracks only: no ListenBrainz token, or ListenBrainz refused or couldn't be reached |
 
 ### `GET /BetterJellify/Info`
 
@@ -47,8 +49,8 @@ Whether the plugin is installed, and what this version can do. Any signed-in use
 
 ```json
 {
-  "Version": "0.2.0.0",
-  "Features": ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex"]
+  "Version": "0.3.0.0",
+  "Features": ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex", "PopularTracks"]
 }
 ```
 
@@ -148,6 +150,47 @@ For tracks and albums it builds Jellyfin's own query for the list and asks the d
 
 Each answer is kept until a music item, the user or (for `isFavorite`) their favourites change. Playback doesn't clear it. Two requests that miss the cache at the same time share one build. With 50,650 tracks the first request takes about 80 to 100 ms and later ones a few milliseconds.
 
+### `GET /BetterJellify/Artists/{artistId}/PopularTracks`
+
+The artist's most listened to songs on ListenBrainz that are in your library, most popular first. No playlist or collection is made: play the IDs as a queue.
+
+It needs a ListenBrainz user token. Copy yours from [listenbrainz.org/settings](https://listenbrainz.org/settings/) and save it under **Dashboard > Better Jellify**.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `limit` | `20` | Maximum tracks to return (1 to 100) |
+
+```json
+{
+  "ArtistId": "3f2504e04f8941d39a0c0305e82c3301",
+  "Name": "Example Artist",
+  "ArtistMbid": "8f6bd1e4fbe14f50aa9b94c450ec0f11",
+  "MatchedBy": "tag",
+  "Tracks": [
+    { "Rank": 1, "Id": "0f8fad5bd9cb469fa16570867728950e", "Name": "Example Song", "Album": "Example Album", "Artists": ["Example Artist"], "ListenCount": 12345 }
+  ]
+}
+```
+
+- **The artist** is identified by the MusicBrainz ID in your tags (`MatchedBy` is `tag`). Without one, ListenBrainz looks the artist up by name and a few of their song titles that you have (`name`). If no artist can be identified, the list is empty and `MatchedBy` and `ArtistMbid` are left out, as Jellyfin omits empty fields.
+- **Songs** are matched by MusicBrainz recording ID, then by title. Title matching ignores case, accents, punctuation, guest credits and remaster notes. Live versions and remixes are treated as different songs.
+- **Copies:** each song appears once, preferring the artist's own release over a compilation.
+- `Rank` is the place on ListenBrainz's list, so songs you don't have leave gaps.
+
+Requests identify themselves as `BetterJellify/<version>` with this repository as the contact, and are sent no faster than one a second, as ListenBrainz asks.
+
+#### Caching and errors
+
+Answers from ListenBrainz are kept in `betterjellify/popular` in Jellyfin's cache folder for a week, or a day when the answer was empty. The first request for an artist takes a few seconds; later ones don't call out. Because requests to ListenBrainz go one at a time, several new artists asked for at once are answered in turn.
+
+If ListenBrainz can't be reached, an older cached answer is used. With nothing cached, the response is a `503` whose message says why. Cached artists still work without a token. ListenBrainz answers some popular artists whatever the token, so a mistyped one may only show up as `ListenBrainz rejected the token.` on lesser-known artists.
+
+#### When the list is empty
+
+- No artist could be identified, by tag or by name. A tag credit shared by several artists often can't be.
+- The artist is "Various Artists".
+- ListenBrainz has no listens for them, or you have none of the songs it lists.
+
 ### Finding IDs
 
 Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&recursive=true&userId=...` for songs, and `GET /Artists?searchTerm=...&userId=...` for artists.
@@ -160,9 +203,12 @@ Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&rec
 ## Install
 
 1. Build the zip with `./package.sh` (see below).
-2. Create `<jellyfin config>/plugins/Better Jellify_0.2.0.0/` and unzip it there.
+2. Create `<jellyfin config>/plugins/Better Jellify_0.3.0.0/` and unzip it there.
 3. Make sure the Jellyfin user can read and write that folder.
 4. Restart Jellyfin.
+5. For popular tracks, save a ListenBrainz user token under **Dashboard > Better Jellify**. No restart is needed. Jellyfin stores it as plain text in `<jellyfin config>/plugins/configurations/Jellyfin.Plugin.BetterJellify.xml`.
+
+When upgrading, move the old version's folder out of `plugins` before restarting. If you unzip as another user, such as root, give the new folder to the Jellyfin user, or Jellyfin fails to start.
 
 ## Build from source
 
@@ -177,7 +223,7 @@ You need Docker. `./build.sh` puts the plugin in `dist/`, and `./package.sh` als
 
 ## Testing
 
-All three scripts run against a live server with an API key, and only read from it.
+All three scripts run against a live server with an API key, and only read from it. None of them covers popular tracks yet.
 
     JF_URL=http://your-server:8096 JF_KEY=... python3 tests/live_test.py
     JF_URL=http://your-server:8096 JF_KEY=... python3 tests/bench.py timings.json

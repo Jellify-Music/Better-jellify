@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.BetterJellify.Api;
 public class InfoController : BetterJellifyControllerBase
 {
     /// <summary>The features of this version, each named after its endpoint.</summary>
-    public static readonly IReadOnlyList<string> Features = ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex"];
+    public static readonly IReadOnlyList<string> Features = ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex", "PopularTracks"];
 
     public InfoController(IUserManager userManager, IAuthorizationContext authorizationContext)
         : base(userManager, authorizationContext)

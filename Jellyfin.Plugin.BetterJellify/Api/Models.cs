@@ -30,3 +30,9 @@ public record LetterIndexResult(int TotalRecordCount, string SortBy, IReadOnlyLi
 
 /// <summary>Plugin version and features.</summary>
 public record PluginInfoResult(string Version, IReadOnlyList<string> Features);
+
+/// <summary>A library track that is popular. Rank is its place on ListenBrainz's list, so there can be gaps.</summary>
+public record PopularTrack(int Rank, Guid Id, string Name, string? Album, IReadOnlyList<string> Artists, long? ListenCount);
+
+/// <summary>Popular tracks response. MatchedBy is "tag", "name", or null when the artist could not be identified.</summary>
+public record PopularTracksResult(Guid ArtistId, string Name, Guid? ArtistMbid, string? MatchedBy, IReadOnlyList<PopularTrack> Tracks);
