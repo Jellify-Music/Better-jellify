@@ -4,6 +4,8 @@ A Jellyfin plugin that adds features the server doesn't offer on its own, to hel
 
 The aim of this repo is to iterate faster. This plugin can ship and update functionality faster than the upstream Jellyfin server, so new experimental features land here first, get tried in Jellify and other clients, and, after proving themselves as battle-tested, are then proposed upstream to Jellyfin.
 
+Consider this plugin a development environment.
+
 So far:
 
 - **Which playlists is this song on?**
