@@ -45,7 +45,7 @@ Results include only what the user is allowed to see.
 
 ### `GET /BetterJellify/Info`
 
-Whether the plugin is installed, and what this version can do. Any signed-in user can call it, unlike Jellyfin's own plugin list, which is for administrators. A server without the plugin answers 404.
+Whether the plugin is installed, and which features are ready to use. Any signed-in user can call it, unlike Jellyfin's own plugin list, which is for administrators. A server without the plugin answers 404.
 
 ```json
 {
@@ -54,7 +54,7 @@ Whether the plugin is installed, and what this version can do. Any signed-in use
 }
 ```
 
-Each feature is named after its endpoint. Check for the one you need, since older versions lack newer ones.
+Each feature is named after its endpoint. Check for the one you need, since older versions lack newer ones. `PopularTracks` is listed only once a ListenBrainz token is saved; the token isn't checked against ListenBrainz.
 
 ### `GET /BetterJellify/Songs/{songId}/Playlists`
 
