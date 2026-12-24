@@ -1,0 +1,34 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check versions match
+        run: |
+          meta=$(jq -r .version meta.json)
+          csproj=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Jellyfin.Plugin.BetterJellify/Jellyfin.Plugin.BetterJellify.csproj)
+          if [ "$meta" != "$csproj" ]; then
+            echo "::error::meta.json says $meta but the .csproj says $csproj"
+            exit 1
+          fi
+
+      - name: Build and package
+        run: ./package.sh
+
+      # A zip to try a pull request on a test server. Releases are for users.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: better-jellify
+          path: dist/*.zip
+          retention-days: 14
