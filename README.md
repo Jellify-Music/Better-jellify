@@ -2,7 +2,7 @@
 
 A Jellyfin plugin that adds features the server doesn't offer on its own, to help [Jellify](https://github.com/Jellify-Music) perform better. Any client can use them.
 
-The aim is to iterate faster. A plugin can ship and change much sooner than the Jellyfin server, so new features land here first, get tried in Jellify and other clients, and the ones that prove useful are then proposed upstream to Jellyfin.
+The aim of this repo is to iterate faster. This plugin can ship and update functionality faster than the upstream Jellyfin server, so new experimental features land here first, get tried in Jellify and other clients, and, after proving themselves as battle-tested, are then proposed upstream to Jellyfin.
 
 So far:
 
