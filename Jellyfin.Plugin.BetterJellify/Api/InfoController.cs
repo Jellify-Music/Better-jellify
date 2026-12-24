@@ -11,17 +11,23 @@ namespace Jellyfin.Plugin.BetterJellify.Api;
 /// </summary>
 public class InfoController : BetterJellifyControllerBase
 {
-    /// <summary>The features of this version, each named after its endpoint.</summary>
-    public static readonly IReadOnlyList<string> Features = ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex", "PopularTracks"];
+    // Each feature is named after its endpoint.
+    private static readonly string[] AlwaysAvailable = ["SongPlaylists", "ArtistPlaylists", "NewMusic", "LetterIndex"];
 
     public InfoController(IUserManager userManager, IAuthorizationContext authorizationContext)
         : base(userManager, authorizationContext)
     {
     }
 
-    /// <summary>Gets the plugin version and its features.</summary>
+    /// <summary>Gets the plugin version and the features ready to use.</summary>
     [HttpGet("Info")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<PluginInfoResult> GetInfo() =>
-        new PluginInfoResult(typeof(InfoController).Assembly.GetName().Version?.ToString() ?? "0.0.0.0", Features);
+    public ActionResult<PluginInfoResult> GetInfo()
+    {
+        // Popular tracks needs a ListenBrainz token, so it is only offered once one is saved.
+        string[] features = string.IsNullOrWhiteSpace(Plugin.Instance?.Configuration.ListenBrainzToken)
+            ? AlwaysAvailable
+            : [.. AlwaysAvailable, "PopularTracks"];
+        return new PluginInfoResult(typeof(InfoController).Assembly.GetName().Version?.ToString() ?? "0.0.0.0", features);
+    }
 }
