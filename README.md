@@ -19,7 +19,7 @@ Built for **Jellyfin 12.4**.
 ## Where you'll see it
 
 - **The HTTP API** below, for apps, scripts and bots.
-- **Dashboard > Better Jellify**, a basic search page for administrators.
+- **Dashboard > Better Jellify**, for administrators: the ListenBrainz token setting, plus a basic page to try new music and playlist lookups. It has no popular tracks view.
 
 A server plugin can't add screens to an app. Jellify or any other client shows these features only once it calls the API.
 
@@ -41,6 +41,7 @@ Results include only what the user is allowed to see.
 | 401 | Missing or invalid token |
 | 403 | A non-administrator asked for another user |
 | 404 | Unknown song, artist or user, or one the user can't see |
+| 503 | Popular tracks only: no ListenBrainz token, or ListenBrainz refused or couldn't be reached |
 
 ### `GET /BetterJellify/Info`
 
@@ -178,7 +179,17 @@ It needs a ListenBrainz user token. Copy yours from [listenbrainz.org/settings](
 
 Requests identify themselves as `BetterJellify/<version>` with this repository as the contact, and are sent no faster than one a second, as ListenBrainz asks.
 
-Answers are cached for a week in Jellyfin's cache folder, so the first request for an artist takes a few seconds. A `503` means the token is missing or rejected, or ListenBrainz can't be reached; the message says which.
+#### Caching and errors
+
+Answers from ListenBrainz are kept in `betterjellify/popular` in Jellyfin's cache folder for a week, or a day when the answer was empty. The first request for an artist takes a few seconds; later ones don't call out. Because requests to ListenBrainz go one at a time, several new artists asked for at once are answered in turn.
+
+If ListenBrainz can't be reached, an older cached answer is used. With nothing cached, the response is a `503` whose message says why. Cached artists still work without a token. ListenBrainz answers some popular artists whatever the token, so a mistyped one may only show up as `ListenBrainz rejected the token.` on lesser-known artists.
+
+#### When the list is empty
+
+- No artist could be identified, by tag or by name. A tag credit shared by several artists often can't be.
+- The artist is "Various Artists".
+- ListenBrainz has no listens for them, or you have none of the songs it lists.
 
 ### Finding IDs
 
@@ -195,6 +206,9 @@ Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&rec
 2. Create `<jellyfin config>/plugins/Better Jellify_0.3.0.0/` and unzip it there.
 3. Make sure the Jellyfin user can read and write that folder.
 4. Restart Jellyfin.
+5. For popular tracks, save a ListenBrainz user token under **Dashboard > Better Jellify**. No restart is needed. Jellyfin stores it as plain text in `<jellyfin config>/plugins/configurations/Jellyfin.Plugin.BetterJellify.xml`.
+
+When upgrading, move the old version's folder out of `plugins` before restarting. If you unzip as another user, such as root, give the new folder to the Jellyfin user, or Jellyfin fails to start.
 
 ## Build from source
 
@@ -209,7 +223,7 @@ You need Docker. `./build.sh` puts the plugin in `dist/`, and `./package.sh` als
 
 ## Testing
 
-All three scripts run against a live server with an API key, and only read from it.
+All three scripts run against a live server with an API key, and only read from it. None of them covers popular tracks yet.
 
     JF_URL=http://your-server:8096 JF_KEY=... python3 tests/live_test.py
     JF_URL=http://your-server:8096 JF_KEY=... python3 tests/bench.py timings.json
