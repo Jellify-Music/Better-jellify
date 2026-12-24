@@ -1,0 +1,11 @@
+[
+  {
+    "guid": "7a0f3c52-9d1e-4b7a-a3f6-2c5e8b14d9a0",
+    "name": "Better Jellify",
+    "description": "New server features for Jellify and other Jellyfin clients.",
+    "overview": "Helps Jellify perform better",
+    "owner": "Jellify-Music",
+    "category": "General",
+    "versions": []
+  }
+]

@@ -1,0 +1,75 @@
+name: Release
+
+# Push a tag named after the version in meta.json, such as v0.3.0.0, to:
+# build the zip, attach it to a GitHub Release, and list it in manifest.json
+# on main, which is the plugin repository Jellyfin installs from.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+# Releases edit manifest.json on main, so run them one at a time.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag
+        run: |
+          version=$(jq -r .version meta.json)
+          csproj=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Jellyfin.Plugin.BetterJellify/Jellyfin.Plugin.BetterJellify.csproj)
+          if [ "$TAG" != "v$version" ] || [ "$csproj" != "$version" ]; then
+            echo "::error::tag $TAG, meta.json $version and .csproj $csproj must all name the same version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG is not on main; merge first, then tag"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build and package
+        run: ./package.sh
+
+      - name: Publish the release
+        run: |
+          zip="dist/better-jellify_${VERSION}.zip"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$zip" --clobber
+          else
+            gh release create "$TAG" "$zip" --title "Better Jellify $VERSION" --generate-notes --verify-tag
+          fi
+          gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+
+      - name: Add the release to manifest.json
+        run: |
+          git worktree add "$RUNNER_TEMP/main" origin/main
+          zip="dist/better-jellify_${VERSION}.zip"
+          python3 scripts/update_manifest.py \
+            --manifest "$RUNNER_TEMP/main/manifest.json" \
+            --zip "$zip" \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/better-jellify_${VERSION}.zip" \
+            --changelog-file "$RUNNER_TEMP/notes.md"
+          cd "$RUNNER_TEMP/main"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          if git diff --cached --quiet; then
+            echo "manifest.json already lists $VERSION"
+            exit 0
+          fi
+          git commit -m "manifest.json: add $VERSION"
+          git push origin HEAD:main

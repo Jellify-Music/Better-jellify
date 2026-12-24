@@ -202,17 +202,35 @@ Use Jellyfin's own search: `GET /Items?searchTerm=...&includeItemTypes=Audio&rec
 
 ## Install
 
-1. Build the zip with `./package.sh` (see below).
-2. Create `<jellyfin config>/plugins/Better Jellify_0.3.0.0/` and unzip it there.
-3. Make sure the Jellyfin user can read and write that folder.
-4. Restart Jellyfin.
-5. For popular tracks, save a ListenBrainz user token under **Dashboard > Better Jellify**. No restart is needed. Jellyfin stores it as plain text in `<jellyfin config>/plugins/configurations/Jellyfin.Plugin.BetterJellify.xml`.
+1. In Jellyfin, go to **Dashboard > Plugins > Repositories** (**Catalog > Settings** in some versions) and add this repository URL:
 
-When upgrading, move the old version's folder out of `plugins` before restarting. If you unzip as another user, such as root, give the new folder to the Jellyfin user, or Jellyfin fails to start.
+       https://raw.githubusercontent.com/Jellify-Music/Better-jellify/main/manifest.json
+
+2. Find **Better Jellify** in the catalogue, install it, and restart Jellyfin.
+3. For popular tracks, save a ListenBrainz user token under **Dashboard > Better Jellify**. No restart is needed. Jellyfin stores it as plain text in `<jellyfin config>/plugins/configurations/Jellyfin.Plugin.BetterJellify.xml`.
+
+New versions show up as updates in the same place.
+
+### Manual install
+
+Download the zip from [Releases](https://github.com/Jellify-Music/Better-jellify/releases), or build it with `./package.sh`. Unzip it into `<jellyfin config>/plugins/Better Jellify_<version>/`, make sure the Jellyfin user can read and write that folder, and restart Jellyfin.
+
+When upgrading by hand, move the old version's folder out of `plugins` before restarting. If you unzip as another user, such as root, give the new folder to the Jellyfin user, or Jellyfin fails to start.
 
 ## Build from source
 
 You need Docker. `./build.sh` puts the plugin in `dist/`, and `./package.sh` also makes the release zip.
+
+Every pull request is built by GitHub Actions, and its zip is attached to the run for 14 days, for trying on a test server.
+
+## Releasing
+
+1. Set the new version in both `meta.json` and the `.csproj`, and merge to `main`.
+2. Tag that commit on `main` with the version and push the tag:
+
+       git tag v0.4.0.0 && git push origin v0.4.0.0
+
+The release workflow checks that the tag and both versions match, builds the zip, publishes a GitHub Release with generated notes, and adds the version to `manifest.json` on `main`. Zips live on GitHub Releases, which keep them permanently. Actions artifacts expire, and you have to sign in to download them.
 
 ## Things to know
 
