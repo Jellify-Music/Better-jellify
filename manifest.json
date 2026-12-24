@@ -6,6 +6,15 @@
     "overview": "Helps Jellify perform better",
     "owner": "Jellify-Music",
     "category": "General",
-    "versions": []
+    "versions": [
+      {
+        "version": "0.3.0.0",
+        "changelog": "## What's Changed\n* Add a letter index and an info endpoint by @riteshshukla04 in https://github.com/Jellify-Music/Better-jellify/pull/1\n* Better Jellify 0.3.0: an artist's popular tracks, from ListenBrainz by @thirty6down in https://github.com/Jellify-Music/Better-jellify/pull/2\n* List PopularTracks only once a ListenBrainz token is saved by @thirty6down in https://github.com/Jellify-Music/Better-jellify/pull/3\n* Install from a plugin repository, built and released by GitHub Actions by @anultravioletaurora in https://github.com/Jellify-Music/Better-jellify/pull/6\n\n## New Contributors\n* @riteshshukla04 made their first contribution in https://github.com/Jellify-Music/Better-jellify/pull/1\n* @thirty6down made their first contribution in https://github.com/Jellify-Music/Better-jellify/pull/2\n* @anultravioletaurora made their first contribution in https://github.com/Jellify-Music/Better-jellify/pull/6\n\n**Full Changelog**: https://github.com/Jellify-Music/Better-jellify/commits/v0.3.0.0",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Jellify-Music/Better-jellify/releases/download/v0.3.0.0/better-jellify_0.3.0.0.zip",
+        "checksum": "76e9491793a168bd083f3b79427f4ab7",
+        "timestamp": "2026-12-24T11:36:51Z"
+      }
+    ]
   }
 ]
